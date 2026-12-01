@@ -83,7 +83,15 @@ mempool::pool_t& mempool::get_pool(mempool::pool_index_t ix)
   // this function, even if it is called by ctors in other compilation
   // units that are being initialized before this compilation unit.
   static mempool::pool_t table[num_pools];
-  table[ix].pool_index = ix;
+  // Assign the indices exactly once (function-local static initialization
+  // is thread-safe). Rewriting pool_index on every call raced with the
+  // unlocked reads of it in adjust_count() and pool_allocator.
+  [[maybe_unused]] static const bool indices_assigned = [] {
+    for (size_t i = 0; i < num_pools; ++i) {
+      table[i].pool_index = mempool::pool_index_t(i);
+    }
+    return true;
+  }();
   return table[ix];
 }
 
