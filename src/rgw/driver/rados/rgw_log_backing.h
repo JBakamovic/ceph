@@ -227,7 +227,15 @@ public:
   virtual void handle_empty_to(uint64_t new_tail) = 0;
 
   /// If you override this, call the superclass method *at the end*.
+  ///
+  /// Blocks until the unwatch completes, so it must not be called from
+  /// a coroutine running on the RADOS executor; use async_shutdown().
   virtual void shutdown();
+
+  /// Non-blocking counterpart of shutdown(). The watch holds a plain
+  /// reference to this object, so one of the two must complete before
+  /// destruction or a later notify/error callback is a use-after-free.
+  asio::awaitable<void> async_shutdown();
 };
 
 inline std::string gencursor(uint64_t gen_id, std::string_view cursor) {

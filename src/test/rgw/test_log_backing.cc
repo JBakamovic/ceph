@@ -165,6 +165,7 @@ CORO_TEST_F(LogBacking, GenerationSingle, NeoRadosTest) {
       co_await lg->empty_to(dpp(), 0);
     }, sys::system_error);
 
+  co_await lg->async_shutdown();
   lg.reset();
 
   lg = co_await logback_generations::init<generations>(
@@ -185,6 +186,7 @@ CORO_TEST_F(LogBacking, GenerationSingle, NeoRadosTest) {
   EXPECT_EQ(log_type::omap, lg->got_entries[1].type);
   EXPECT_FALSE(lg->got_entries[1].pruned);
 
+  co_await lg->async_shutdown();
   lg.reset();
 
   lg = co_await logback_generations::init<generations>(
@@ -203,6 +205,7 @@ CORO_TEST_F(LogBacking, GenerationSingle, NeoRadosTest) {
 
   EXPECT_EQ(0, *lg->tail);
 
+  co_await lg->async_shutdown();
   lg.reset();
 
   lg = co_await logback_generations::init<generations>(
@@ -212,6 +215,8 @@ CORO_TEST_F(LogBacking, GenerationSingle, NeoRadosTest) {
   EXPECT_EQ(1, lg->got_entries[1].gen_id);
   EXPECT_EQ(log_type::omap, lg->got_entries[1].type);
   EXPECT_FALSE(lg->got_entries[1].pruned);
+
+  co_await lg->async_shutdown();
 }
 
 CORO_TEST_F(LogBacking, GenerationWN, NeoRadosTest) {
@@ -267,4 +272,7 @@ CORO_TEST_F(LogBacking, GenerationWN, NeoRadosTest) {
 
   lg1->tail.reset();
   lg2->tail.reset();
+
+  co_await lg2->async_shutdown();
+  co_await lg1->async_shutdown();
 }

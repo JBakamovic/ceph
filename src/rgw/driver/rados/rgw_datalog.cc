@@ -1273,6 +1273,10 @@ asio::awaitable<void> RGWDataChangesLog::async_shutdown()
   }
   down_flag = true;
   if (!ran_background)  {
+    if (bes) {
+      // Like blocking_shutdown(): the backends hold their own watch.
+      co_await bes->async_shutdown();
+    }
     co_return;
   }
   renew_stop();
@@ -1299,6 +1303,10 @@ asio::awaitable<void> RGWDataChangesLog::async_shutdown()
 	<< "RGWDataChangesLog::async_shutdown: unwatch failed: " << e.what()
 	<< dendl;
     }
+  }
+  if (bes) {
+    // Like blocking_shutdown(): the backends hold their own watch.
+    co_await bes->async_shutdown();
   }
   co_return;
 }

@@ -241,6 +241,21 @@ void logback_generations::shutdown() {
   }
 }
 
+asio::awaitable<void> logback_generations::async_shutdown() {
+  if (watchcookie > 0) {
+    auto cct = rados.cct();
+    auto wc = watchcookie;
+    watchcookie = 0;
+    sys::error_code ec;
+    co_await rados.unwatch(wc, loc,
+			   asio::redirect_error(asio::use_awaitable, ec));
+    if (ec) {
+      lderr(cct) << __PRETTY_FUNCTION__ << ":" << __LINE__
+		 << ": failed unwatching oid=" << oid
+		 << ", " << ec.message() << dendl;
+    }
+  }
+}
 
 logback_generations::~logback_generations() {
   auto cct = rados.cct();
