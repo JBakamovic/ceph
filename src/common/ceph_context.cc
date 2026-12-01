@@ -915,12 +915,15 @@ void CephContext::start_service_thread()
     if (_service_thread) {
       return;
     }
+    // The service thread reads _cct_perf and _mempool_perf in
+    // _refresh_perf_values() without any lock, so they must be fully
+    // built before the thread exists: thread creation is what makes these
+    // writes visible to it.
+    if (!(get_init_flags() & CINIT_FLAG_NO_CCT_PERF_COUNTERS))
+      _enable_perf_counter();
     _service_thread = new CephContextServiceThread(this);
     _service_thread->create("service");
   }
-
-  if (!(get_init_flags() & CINIT_FLAG_NO_CCT_PERF_COUNTERS))
-    _enable_perf_counter();
 
   // make logs flush on_exit()
   if (_conf->log_flush_on_exit)
