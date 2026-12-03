@@ -5222,6 +5222,16 @@ void PeeringState::calc_trim_to_aggressive()
 	cct->_conf->osd_pg_log_trim_max >= cct->_conf->osd_pg_log_trim_min) {
       return;
     }
+    // approx_size() is the distance between head and tail versions, which can
+    // be much larger than the number of entries actually in the log. The walk
+    // below only finds an entry to keep once it has seen target + 1 entries,
+    // so with target or fewer real entries it would walk the whole list and
+    // trim nothing -- on every write. size() is O(1) for std::list.
+    if (pg_log.get_log().log.size() <= target) {
+      psdout(10) << "pg log has " << pg_log.get_log().log.size()
+                 << " entries <= target " << target << ", nothing to trim" << dendl;
+      return;
+    }
     auto it = pg_log.get_log().log.begin(); // oldest log entry
     auto rit = pg_log.get_log().log.rbegin();
     eversion_t by_n_to_keep; // start from tail
