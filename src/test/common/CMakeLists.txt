@@ -168,6 +168,13 @@ add_executable(unittest_throttle
 add_ceph_unittest(unittest_throttle PARALLEL)
 target_link_libraries(unittest_throttle global) 
 
+add_executable(unittest_tracked_op
+  test_tracked_op.cc
+  $<TARGET_OBJECTS:unit-main>
+  )
+add_ceph_unittest(unittest_tracked_op)
+target_link_libraries(unittest_tracked_op global)
+
 # unittest_lru
 add_executable(unittest_lru
   test_lru.cc

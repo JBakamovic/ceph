@@ -43,20 +43,31 @@ typedef boost::intrusive_ptr<TrackedOp> TrackedOpRef;
 class OpHistoryServiceThread : public Thread
 {
 private:
-  std::list<std::pair<utime_t, TrackedOpRef>> _external_queue;
+  // Every completed op is handed to this thread, from every op thread. With
+  // a single queue and lock, all of those threads contend on one cache line.
+  // Spread them over several queues; the service thread drains all of them
+  // and OpHistory orders entries by timestamp, so queue order is irrelevant.
+  static constexpr size_t num_queues = 16;
+  struct queue_t {
+    ceph::spinlock lock;
+    std::list<std::pair<utime_t, TrackedOpRef>> ops;
+    // keep each queue's lock and list head on its own cache line(s)
+    char pad[128 - sizeof(ceph::spinlock) -
+             sizeof(std::list<std::pair<utime_t, TrackedOpRef>>)];
+  };
+  queue_t _external_queues[num_queues];
   OpHistory* _ophistory;
-  mutable ceph::spinlock queue_spinlock;
-  bool _break_thread;
+  std::atomic<bool> _break_thread{false};
+  static size_t queue_index();
 public:
   explicit OpHistoryServiceThread(OpHistory* parent)
-    : _ophistory(parent),
-      _break_thread(false) { }
+    : _ophistory(parent) { }
 
   void break_thread();
   void insert_op(const utime_t& now, TrackedOpRef op) {
-    queue_spinlock.lock();
-    _external_queue.emplace_back(now, op);
-    queue_spinlock.unlock();
+    auto& q = _external_queues[queue_index()];
+    std::lock_guard l{q.lock};
+    q.ops.emplace_back(now, std::move(op));
   }
 
   void *entry() override;

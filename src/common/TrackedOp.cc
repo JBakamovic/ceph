@@ -47,24 +47,33 @@ static ostream& _prefix(std::ostream* _dout)
   return *_dout << "-- op tracker -- ";
 }
 
+size_t OpHistoryServiceThread::queue_index() {
+  // each thread sticks to one queue; threads are spread round-robin
+  static std::atomic<size_t> next{0};
+  thread_local const size_t idx =
+    next.fetch_add(1, std::memory_order_relaxed) % num_queues;
+  return idx;
+}
+
 void OpHistoryServiceThread::break_thread() {
-  queue_spinlock.lock();
-  _external_queue.clear();
   _break_thread = true;
-  queue_spinlock.unlock();
+  for (auto& q : _external_queues) {
+    std::lock_guard l{q.lock};
+    q.ops.clear();
+  }
 }
 
 void* OpHistoryServiceThread::entry() {
   int sleep_time = 1000;
   list<pair<utime_t, TrackedOpRef>> internal_queue;
   while (1) {
-    queue_spinlock.lock();
     if (_break_thread) {
-      queue_spinlock.unlock();
       break;
     }
-    internal_queue.swap(_external_queue);
-    queue_spinlock.unlock();
+    for (auto& q : _external_queues) {
+      std::lock_guard l{q.lock};
+      internal_queue.splice(internal_queue.end(), q.ops);
+    }
     if (internal_queue.empty()) {
       usleep(sleep_time);
       if (sleep_time < 128000) {
