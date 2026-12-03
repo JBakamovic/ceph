@@ -7611,6 +7611,15 @@ void OSDService::maybe_share_map(
     return;
   }
 
+  // Fast path, taken by almost every op: the peer already has (or is being
+  // sent) our map, and peer_epoch_lb tells us nothing new. Avoid taking
+  // projected_epoch_lock, which every op thread working on this session's
+  // ops would otherwise bounce between cores.
+  if (const epoch_t pe = session->projected_epoch.load(std::memory_order_acquire);
+      peer_epoch_lb <= pe && osdmap->get_epoch() <= pe) {
+    return;
+  }
+
   // assume the peer has the newer of the op's sent_epoch and what
   // we think we sent them.
   epoch_t send_from = 0;
@@ -7620,7 +7629,7 @@ void OSDService::maybe_share_map(
     if (peer_epoch_lb > session->projected_epoch) {
       dout(10) << __func__ << ": con " << con->get_peer_addr()
                << " updating session's projected_epoch from "
-               << session->projected_epoch
+               << session->projected_epoch.load()
                << " to ping map epoch of " << peer_epoch_lb
                << dendl;
       session->projected_epoch = peer_epoch_lb;
@@ -7630,14 +7639,14 @@ void OSDService::maybe_share_map(
       dout(10) << __func__ << ": con " << con->get_peer_addr()
                << " our osdmap epoch of " << osdmap->get_epoch()
                << " is not newer than session's projected_epoch of "
-               << session->projected_epoch << dendl;
+               << session->projected_epoch.load() << dendl;
       return;
     }
     // send incremental maps in the range of:
     // (projected_epoch, osdmap]
-    send_from = session->projected_epoch + 1;
+    send_from = session->projected_epoch.load() + 1;
     dout(10) << __func__ << ": con " << con->get_peer_addr()
-             << " map epoch " << session->projected_epoch
+             << " map epoch " << session->projected_epoch.load()
              << " -> " << osdmap->get_epoch()
              << " (shared)" << dendl;
     session->projected_epoch = osdmap->get_epoch();
