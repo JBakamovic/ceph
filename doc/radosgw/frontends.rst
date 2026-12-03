@@ -125,13 +125,17 @@ Options
 :Description: If set the socket option will disable Nagle's algorithm on 
               the connection which means that packets will be sent as soon 
               as possible instead of waiting for a full buffer or timeout to occur.
+              With Nagle's algorithm enabled, small responses on keep-alive
+              connections are delayed by the client's delayed-ACK timer
+              (around 40ms), because the response headers and body are written
+              separately.
 
-              ``1`` Disable Nagle's algorithm for all sockets.
+              ``1`` Disable Nagle's algorithm for all sockets (the default).
 
-              ``0`` Keep the default: Nagle's algorithm enabled.
+              ``0`` Keep Nagle's algorithm enabled.
 
 :Type: Integer (0 or 1)
-:Default: ``0``
+:Default: ``1``
 
 ``max_connection_backlog``
 

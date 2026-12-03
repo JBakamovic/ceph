@@ -443,7 +443,9 @@ class AsioFrontend {
     tcp::socket socket;
     boost::asio::cancellation_signal signal;
     bool use_ssl = false;
-    bool use_nodelay = false;
+    // Nagle + delayed ACK otherwise adds ~40ms to every small response on
+    // a keep-alive connection: headers and body are written separately.
+    bool use_nodelay = true;
 
     explicit Listener(boost::asio::io_context& context)
       : acceptor(context), socket(context) {}

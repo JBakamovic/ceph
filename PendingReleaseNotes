@@ -1,3 +1,8 @@
+* RGW: The Beast frontend now disables Nagle's algorithm (``tcp_nodelay=1``) by
+  default. With Nagle enabled, any response smaller than about one TCP segment
+  (small objects, errors, short listings) waited for the client's delayed ACK,
+  adding ~40ms per request on keep-alive connections. Set ``tcp_nodelay=0`` in
+  ``rgw_frontends`` to restore the previous behavior.
 * CephFS: The ``client_force_lazyio`` configuration option is now correctly marked
   as not supporting runtime updates. Previously, the configuration schema indicated
   this option could be changed at runtime, but changes had no effect on opened file
