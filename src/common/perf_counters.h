@@ -286,6 +286,12 @@ public:
   }
   std::pair<uint64_t, uint64_t> get_tavg_ns(int idx) const;
 
+  /// Current value of a counter, including all of its shards.
+  uint64_t read_u64(const perf_counter_data_any_d &d) const;
+  /// Consistent {sum, count, max} of a LONGRUNAVG counter, all shards included.
+  std::tuple<uint64_t, uint64_t, uint64_t>
+  read_avg_ex(const perf_counter_data_any_d &d) const;
+
   const std::string& get_name() const;
   void set_name(std::string s) {
     m_name = s;
@@ -327,6 +333,41 @@ private:
 #endif
 
   perf_counter_data_vec_t m_data;
+
+  // Accumulating counters (monotonic counters and averages) are updated by
+  // many threads at once, e.g. once or more per op by every op thread. With
+  // a single shared atomic, its cache line bounces between all of those
+  // cores, and that cost grows with the core count. Such counters are
+  // therefore split into shards: each thread adds into the slot of the shard
+  // it is assigned to, and readers sum the shards. Gauges (set()/tset()) and
+  // histograms keep using m_data only.
+  struct shard_slot_t {
+    std::atomic<uint64_t> u64{0};
+    std::atomic<uint64_t> avgcount{0};
+    std::atomic<uint64_t> avgcount2{0};
+  };
+  static constexpr unsigned num_shards = 16;
+  static constexpr size_t shard_align = 128;  // >= cache line size
+  std::unique_ptr<char[]> m_shard_mem;
+  shard_slot_t *m_shards = nullptr;
+  size_t m_shard_stride = 0;  ///< slots per shard; shards never share a line
+
+  static bool is_sharded(const perf_counter_data_any_d &d) {
+    return (d.type & PERFCOUNTER_LONGRUNAVG) ||
+      ((d.type & PERFCOUNTER_COUNTER) && !(d.type & PERFCOUNTER_HISTOGRAM));
+  }
+  static unsigned my_shard();
+  shard_slot_t &my_slot(size_t i) {
+    return m_shards[my_shard() * m_shard_stride + i];
+  }
+  const shard_slot_t &slot(unsigned shard, size_t i) const {
+    return m_shards[shard * m_shard_stride + i];
+  }
+  size_t index_of(const perf_counter_data_any_d &d) const {
+    return &d - m_data.data();
+  }
+  void shard_add(size_t i, uint64_t amt, bool avg);
+  uint64_t shard_sum(size_t i) const;
 
   friend class PerfCountersBuilder;
   friend class PerfCountersCollectionImpl;

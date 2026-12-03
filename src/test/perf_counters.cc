@@ -698,3 +698,76 @@ TEST(PerfCounters, TestLabelStrings) {
 
   g_ceph_context->get_perfcounters_collection()->clear();
 }
+
+enum {
+  TEST_SHARDED_FIRST = 600,
+  TEST_SHARDED_COUNTER,
+  TEST_SHARDED_U64_AVG,
+  TEST_SHARDED_TIME_AVG,
+  TEST_SHARDED_GAUGE,
+  TEST_SHARDED_LAST,
+};
+
+// Accumulating counters are spread over per-thread shards; totals, averages
+// and set()/reset() must still behave exactly as with a single shared value.
+TEST(PerfCounters, ShardedConcurrent) {
+  PerfCountersBuilder bld(g_ceph_context, "test_sharded",
+                          TEST_SHARDED_FIRST, TEST_SHARDED_LAST);
+  bld.add_u64_counter(TEST_SHARDED_COUNTER, "counter");
+  bld.add_u64_avg(TEST_SHARDED_U64_AVG, "u64_avg");
+  bld.add_time_avg(TEST_SHARDED_TIME_AVG, "time_avg");
+  bld.add_u64(TEST_SHARDED_GAUGE, "gauge");
+  std::unique_ptr<PerfCounters> pc{bld.create_perf_counters()};
+
+  constexpr int nthreads = 32;
+  constexpr int iters = 20000;
+  std::atomic<bool> done{false};
+  std::atomic<uint64_t> inconsistent{0};
+  // every time sample is 5ns, so any consistent snapshot has sum == 5 * count
+  std::thread reader([&] {
+    while (!done) {
+      auto [sum, count] = pc->get_tavg_ns(TEST_SHARDED_TIME_AVG);
+      if (sum != 5 * count) {
+        ++inconsistent;
+      }
+    }
+  });
+  std::vector<std::thread> writers;
+  for (int t = 0; t < nthreads; ++t) {
+    writers.emplace_back([&] {
+      for (int i = 0; i < iters; ++i) {
+        pc->inc(TEST_SHARDED_COUNTER, 2);
+        pc->dec(TEST_SHARDED_COUNTER, 1);
+        pc->inc(TEST_SHARDED_U64_AVG, 3);
+        pc->tinc(TEST_SHARDED_TIME_AVG, ceph::make_timespan(5e-9));
+        pc->inc(TEST_SHARDED_GAUGE, 1);
+      }
+    });
+  }
+  for (auto& w : writers) {
+    w.join();
+  }
+  done = true;
+  reader.join();
+
+  const uint64_t n = uint64_t(nthreads) * iters;
+  ASSERT_EQ(0u, inconsistent.load());
+  ASSERT_EQ(n, pc->get(TEST_SHARDED_COUNTER));
+  ASSERT_EQ(3 * n, pc->get(TEST_SHARDED_U64_AVG));
+  ASSERT_EQ(std::make_pair(5 * n, n), pc->get_tavg_ns(TEST_SHARDED_TIME_AVG));
+  ASSERT_EQ(n, pc->get(TEST_SHARDED_GAUGE));
+
+  // set() on a sharded counter makes the total exactly the new value
+  pc->set(TEST_SHARDED_COUNTER, 7);
+  ASSERT_EQ(7u, pc->get(TEST_SHARDED_COUNTER));
+  pc->inc(TEST_SHARDED_COUNTER, 1);
+  ASSERT_EQ(8u, pc->get(TEST_SHARDED_COUNTER));
+
+  // reset() clears all shards of accumulating counters, but not gauges
+  pc->reset();
+  ASSERT_EQ(0u, pc->get(TEST_SHARDED_COUNTER));
+  ASSERT_EQ(0u, pc->get(TEST_SHARDED_U64_AVG));
+  ASSERT_EQ(std::make_pair(uint64_t(0), uint64_t(0)),
+            pc->get_tavg_ns(TEST_SHARDED_TIME_AVG));
+  ASSERT_EQ(n, pc->get(TEST_SHARDED_GAUGE));
+}

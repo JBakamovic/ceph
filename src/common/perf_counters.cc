@@ -15,6 +15,8 @@
  */
 
 #include "common/perf_counters.h"
+
+#include <numeric>
 #include "common/perf_counters_key.h"
 #include "common/dout.h"
 #include "common/valgrind.h"
@@ -183,6 +185,10 @@ void PerfCounters::inc(int idx, uint64_t amt)
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_U64))
     return;
+  if (is_sharded(data)) {
+    shard_add(idx - m_lower_bound - 1, amt, data.type & PERFCOUNTER_LONGRUNAVG);
+    return;
+  }
   if (data.type & PERFCOUNTER_LONGRUNAVG) {
     data.avgcount++;
     data.u64 += amt;
@@ -204,6 +210,16 @@ void PerfCounters::inc_with_max(int idx, uint64_t amt)
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_U64))
     return;
+  if (is_sharded(data)) {
+    const bool avg = data.type & PERFCOUNTER_LONGRUNAVG;
+    shard_add(idx - m_lower_bound - 1, amt, avg);
+    if (avg) {
+      // the max stays shared; it is only written when it grows
+      uint64_t m = data.max_u64_inc.load(std::memory_order_relaxed);
+      while (amt > m && !data.max_u64_inc.compare_exchange_weak(m, amt)) {}
+    }
+    return;
+  }
   if (data.type & PERFCOUNTER_LONGRUNAVG) {
     data.avgcount++;
     data.u64 += amt;
@@ -230,6 +246,10 @@ void PerfCounters::dec(int idx, uint64_t amt)
   ceph_assert(!(data.type & PERFCOUNTER_LONGRUNAVG));
   if (!(data.type & PERFCOUNTER_U64))
     return;
+  if (is_sharded(data)) {
+    my_slot(idx - m_lower_bound - 1).u64.fetch_sub(amt, std::memory_order_relaxed);
+    return;
+  }
   data.u64 -= amt;
 }
 
@@ -248,12 +268,15 @@ void PerfCounters::set(int idx, uint64_t amt)
 
   ANNOTATE_BENIGN_RACE_SIZED(&data.u64, sizeof(data.u64),
                              "perf counter atomic");
+  // For a sharded counter, store what makes the total come out as amt.
+  // Like the plain store below, this races with concurrent increments.
+  const uint64_t base = is_sharded(data) ? amt - shard_sum(idx - m_lower_bound - 1) : amt;
   if (data.type & PERFCOUNTER_LONGRUNAVG) {
     data.avgcount++;
-    data.u64 = amt;
+    data.u64 = base;
     data.avgcount2++;
   } else {
-    data.u64 = amt;
+    data.u64 = base;
   }
 }
 
@@ -269,7 +292,7 @@ uint64_t PerfCounters::get(int idx) const
   const perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_U64))
     return 0;
-  return data.u64;
+  return read_u64(data);
 }
 
 void PerfCounters::tinc(int idx, utime_t amt)
@@ -284,6 +307,10 @@ void PerfCounters::tinc(int idx, utime_t amt)
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return;
+  if (is_sharded(data)) {
+    shard_add(idx - m_lower_bound - 1, amt.to_nsec(), data.type & PERFCOUNTER_LONGRUNAVG);
+    return;
+  }
   if (data.type & PERFCOUNTER_LONGRUNAVG) {
     data.avgcount++;
     data.u64 += amt.to_nsec();
@@ -305,6 +332,16 @@ void PerfCounters::tinc_with_max(int idx, utime_t amt)
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return;
+  if (is_sharded(data)) {
+    const uint64_t v = amt.to_nsec();
+    const bool avg = data.type & PERFCOUNTER_LONGRUNAVG;
+    shard_add(idx - m_lower_bound - 1, v, avg);
+    if (avg) {
+      uint64_t m = data.max_u64_inc.load(std::memory_order_relaxed);
+      while (v > m && !data.max_u64_inc.compare_exchange_weak(m, v)) {}
+    }
+    return;
+  }
   if (data.type & PERFCOUNTER_LONGRUNAVG) {
     uint64_t new_m = amt.to_nsec();
     data.avgcount++;
@@ -331,6 +368,10 @@ void PerfCounters::tinc(int idx, ceph::timespan amt)
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return;
+  if (is_sharded(data)) {
+    shard_add(idx - m_lower_bound - 1, amt.count(), data.type & PERFCOUNTER_LONGRUNAVG);
+    return;
+  }
   if (data.type & PERFCOUNTER_LONGRUNAVG) {
     data.avgcount++;
     data.u64 += amt.count();
@@ -352,6 +393,16 @@ void PerfCounters::tinc_with_max(int idx, ceph::timespan amt)
   perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return;
+  if (is_sharded(data)) {
+    const uint64_t v = amt.count();
+    const bool avg = data.type & PERFCOUNTER_LONGRUNAVG;
+    shard_add(idx - m_lower_bound - 1, v, avg);
+    if (avg) {
+      uint64_t m = data.max_u64_inc.load(std::memory_order_relaxed);
+      while (v > m && !data.max_u64_inc.compare_exchange_weak(m, v)) {}
+    }
+    return;
+  }
   if (data.type & PERFCOUNTER_LONGRUNAVG) {
     uint64_t new_m = amt.count();
     data.avgcount++;
@@ -412,7 +463,7 @@ utime_t PerfCounters::tget(int idx) const
   const perf_counter_data_any_d& data(m_data[idx - m_lower_bound - 1]);
   if (!(data.type & PERFCOUNTER_TIME))
     return utime_t();
-  uint64_t v = data.u64;
+  uint64_t v = read_u64(data);
   return utime_t(v / 1000000000ull, v % 1000000000ull);
 }
 
@@ -447,7 +498,8 @@ pair<uint64_t, uint64_t> PerfCounters::get_tavg_ns(int idx) const
     return make_pair(0, 0);
   if (!(data.type & PERFCOUNTER_LONGRUNAVG))
     return make_pair(0, 0);
-  return data.read_avg();
+  auto [sum, count, max] = read_avg_ex(data);
+  return make_pair(sum, count);
 }
 
 void PerfCounters::reset()
@@ -457,6 +509,15 @@ void PerfCounters::reset()
 
   while (d != d_end) {
     d->reset();
+    if (is_sharded(*d)) {
+      const size_t i = index_of(*d);
+      for (unsigned sh = 0; sh < num_shards; ++sh) {
+        shard_slot_t &sl = m_shards[sh * m_shard_stride + i];
+        sl.u64 = 0;
+        sl.avgcount = 0;
+        sl.avgcount2 = 0;
+      }
+    }
     ++d;
   }
 }
@@ -564,7 +625,7 @@ void PerfCounters::dump_formatted_generic(Formatter *f, bool schema,
     } else {
       if (d->type & PERFCOUNTER_LONGRUNAVG) {
         Formatter::ObjectSection longrunavg_section{*f, d->name};
-	std::tuple<uint64_t,uint64_t,uint64_t> a = d->read_avg_ex();
+	std::tuple<uint64_t,uint64_t,uint64_t> a = read_avg_ex(*d);
 	if (d->type & PERFCOUNTER_U64) {
 	  f->dump_unsigned("sum", std::get<0>(a));
 	  f->dump_unsigned("avgcount", std::get<1>(a));
@@ -602,7 +663,7 @@ void PerfCounters::dump_formatted_generic(Formatter *f, bool schema,
         Formatter::ObjectSection histogram_section{*f, d->name};
         d->histogram->dump_formatted(f);
       } else {
-	uint64_t v = d->u64;
+	uint64_t v = read_u64(*d);
 	if (d->type & PERFCOUNTER_U64) {
 	  f->dump_unsigned(d->name, v);
 	} else if (d->type & PERFCOUNTER_TIME) {
@@ -635,6 +696,80 @@ PerfCounters::PerfCounters(CephContext *cct, const std::string &name,
 #endif
 {
   m_data.resize(upper_bound - lower_bound - 1);
+
+  // num_shards blocks of slots; each block starts on a shard_align boundary
+  // and is a multiple of shard_align bytes long, so shards never share a
+  // cache line.
+  const size_t unit = std::lcm(sizeof(shard_slot_t), shard_align) / sizeof(shard_slot_t);
+  m_shard_stride = (std::max<size_t>(m_data.size(), 1) + unit - 1) / unit * unit;
+  const size_t nslots = num_shards * m_shard_stride;
+  m_shard_mem.reset(new char[nslots * sizeof(shard_slot_t) + shard_align]);
+  const auto base = reinterpret_cast<uintptr_t>(m_shard_mem.get());
+  m_shards = reinterpret_cast<shard_slot_t*>(
+    (base + shard_align - 1) & ~(uintptr_t)(shard_align - 1));
+  for (size_t k = 0; k < nslots; ++k) {
+    new (&m_shards[k]) shard_slot_t();
+  }
+}
+
+unsigned PerfCounters::my_shard()
+{
+  // threads are spread over the shards round-robin and keep their shard
+  static std::atomic<unsigned> next{0};
+  thread_local const unsigned shard =
+    next.fetch_add(1, std::memory_order_relaxed) % num_shards;
+  return shard;
+}
+
+void PerfCounters::shard_add(size_t i, uint64_t amt, bool avg)
+{
+  shard_slot_t &sl = my_slot(i);
+  if (avg) {
+    // same protocol as perf_counter_data_any_d, see read_avg_ex()
+    sl.avgcount++;
+    sl.u64 += amt;
+    sl.avgcount2++;
+  } else {
+    sl.u64.fetch_add(amt, std::memory_order_relaxed);
+  }
+}
+
+uint64_t PerfCounters::shard_sum(size_t i) const
+{
+  uint64_t v = 0;
+  for (unsigned sh = 0; sh < num_shards; ++sh) {
+    v += slot(sh, i).u64.load(std::memory_order_relaxed);
+  }
+  return v;
+}
+
+uint64_t PerfCounters::read_u64(const perf_counter_data_any_d &d) const
+{
+  uint64_t v = d.u64;
+  if (is_sharded(d)) {
+    v += shard_sum(index_of(d));
+  }
+  return v;
+}
+
+std::tuple<uint64_t, uint64_t, uint64_t>
+PerfCounters::read_avg_ex(const perf_counter_data_any_d &d) const
+{
+  auto [sum, count, max] = d.read_avg_ex();
+  if (is_sharded(d)) {
+    const size_t i = index_of(d);
+    for (unsigned sh = 0; sh < num_shards; ++sh) {
+      const shard_slot_t &sl = slot(sh, i);
+      uint64_t c, v;
+      do {
+        c = sl.avgcount2;
+        v = sl.u64;
+      } while (sl.avgcount != c);
+      sum += v;
+      count += c;
+    }
+  }
+  return {sum, count, max};
 }
 
 PerfCountersBuilder::PerfCountersBuilder(CephContext *cct, const std::string &name,

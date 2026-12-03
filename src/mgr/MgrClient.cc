@@ -387,10 +387,14 @@ void MgrClient::_send_report()
         session->declared.insert(path);
       }
 
-      encode(static_cast<uint64_t>(data.u64), report->packed);
+      // read through PerfCounters: the value may be spread over shards
       if (data.type & PERFCOUNTER_LONGRUNAVG) {
-        encode(static_cast<uint64_t>(data.avgcount), report->packed);
-        encode(static_cast<uint64_t>(data.avgcount2), report->packed);
+        const auto [sum, count, max] = perf_counters.read_avg_ex(data);
+        encode(static_cast<uint64_t>(sum), report->packed);
+        encode(static_cast<uint64_t>(count), report->packed);
+        encode(static_cast<uint64_t>(count), report->packed);
+      } else {
+        encode(static_cast<uint64_t>(perf_counters.read_u64(data)), report->packed);
       }
     }
     ENCODE_FINISH(report->packed);
